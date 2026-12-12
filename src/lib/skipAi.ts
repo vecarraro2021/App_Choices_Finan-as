@@ -47,6 +47,14 @@ export interface DisplayMessage {
   content: string
   citations?: AgentCitation[]
   created: string
+  /** Anexos exibidos na mensagem (arquivo local ou PDF escolhido no Drive). */
+  attachments?: Array<{
+    id: string
+    file_name: string
+    mime_type: string
+    kind: string
+    file?: string
+  }>
 }
 
 export interface OpenAIChatStreamChunk {

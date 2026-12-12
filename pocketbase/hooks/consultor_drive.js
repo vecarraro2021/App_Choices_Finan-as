@@ -10,60 +10,77 @@
 //
 // O usuário conecta a própria conta pelo botão de conectar dentro do chat
 // (/consultor). Toda chamada usa e.auth — nunca id vindo do corpo.
-
-const MAX_PDF_CHARS = 60000 // mesmo limite dos anexos diretos
-const MAX_FILES = 50
-const MAX_PAGES = 3
-
-// Slugs exatos das ações do toolkit googledrive (mapeados pelo Skip).
-const TOOL_LIST = 'GOOGLEDRIVE_LIST_FILES'
-const TOOL_SEARCH = 'GOOGLEDRIVE_FIND_FILE'
-const TOOL_DOWNLOAD = 'GOOGLEDRIVE_DOWNLOAD_FILE'
-
-const PDF_MIME = 'application/pdf'
-
-// A forma documentada da resposta do Composio varia por ação: aceitamos as
-// variantes conhecidas (array direto, {files}, {data:{files}}, {items}) e
-// tratamos forma inesperada como ERRO EXPLÍCITO — nunca como lista vazia.
-function extractFileList(data) {
-  if (Array.isArray(data)) return data
-  if (data && typeof data === 'object') {
-    if (Array.isArray(data.files)) return data.files
-    if (data.files && typeof data.files === 'object') {
-      if (Array.isArray(data.files.files)) return data.files.files
-      if (Array.isArray(data.files.items)) return data.files.items
-    }
-    if (Array.isArray(data.items)) return data.items
-  }
-  return null
-}
-
-function connectorErrorStatus(r) {
-  const err = r && r.error
-  if (err && typeof err === 'object') {
-    if (typeof err.status === 'number' || typeof err.status === 'string') return err.status
-  }
-  return r && typeof r.status !== 'undefined' ? r.status : null
-}
-
-function toDriveFile(f) {
-  const id = typeof f.id === 'string' ? f.id : ''
-  if (!id) return null
-  return {
-    id: id,
-    name: typeof f.name === 'string' ? f.name : '',
-    mimeType: typeof f.mimeType === 'string' ? f.mimeType : '',
-    modifiedTime: typeof f.modifiedTime === 'string' ? f.modifiedTime : '',
-    size: typeof f.size === 'string' ? f.size : '',
-    webViewLink: typeof f.webViewLink === 'string' ? f.webViewLink : '',
-  }
-}
+//
+// IMPORTANTE (scoping do JSVM do PocketBase): callbacks de rota rodam em um pool
+// de VM separado — constantes/funções de top-level NÃO são visíveis dentro deles.
+// Toda constante e toda função auxiliar vive DENTRO do corpo de cada callback
+// (duplicada nos dois, quando necessário).
 
 routerAdd(
   'GET',
   '/backend/v1/consultor/drive/files',
   (e) => {
-    const userId = e.auth?.id
+    // --- constantes e helpers (inline por causa do scoping do JSVM) ---
+    const MAX_FILES = 50
+    const MAX_PAGES = 3
+    const PDF_MIME = 'application/pdf'
+    // Slugs exatos das ações do toolkit googledrive.
+    const TOOL_LIST = 'GOOGLEDRIVE_LIST_FILES'
+    const TOOL_SEARCH = 'GOOGLEDRIVE_FIND_FILE'
+
+    // A forma documentada da resposta do Composio varia por ação: aceitamos as
+    // variantes conhecidas (array direto, {files}, {data:{files}}, {items}) e
+    // tratamos forma inesperada como ERRO EXPLÍCITO — nunca como lista vazia.
+    const extractFileList = (data) => {
+      if (Array.isArray(data)) return data
+      if (data && typeof data === 'object') {
+        if (Array.isArray(data.files)) return data.files
+        if (data.files && typeof data.files === 'object') {
+          if (Array.isArray(data.files.files)) return data.files.files
+          if (Array.isArray(data.files.items)) return data.files.items
+        }
+        if (Array.isArray(data.items)) return data.items
+      }
+      return null
+    }
+
+    const connectorErrorStatus = (r) => {
+      const err = r && r.error
+      if (err && typeof err === 'object') {
+        if (typeof err.status === 'number' || typeof err.status === 'string') return err.status
+      }
+      const s = r ? r.status : undefined
+      return typeof s !== 'undefined' ? s : null
+    }
+
+    const toDriveFile = (f) => {
+      if (!f || typeof f !== 'object') return null
+      const id = typeof f.id === 'string' ? f.id : ''
+      if (!id) return null
+      return {
+        id: id,
+        name: typeof f.name === 'string' ? f.name : '',
+        mimeType: typeof f.mimeType === 'string' ? f.mimeType : '',
+        modifiedTime: typeof f.modifiedTime === 'string' ? f.modifiedTime : '',
+        size: typeof f.size === 'string' ? f.size : '',
+        webViewLink: typeof f.webViewLink === 'string' ? f.webViewLink : '',
+      }
+    }
+
+    const nextPageTokenOf = (data) => {
+      if (!data || typeof data !== 'object') return ''
+      if (typeof data.nextPageToken === 'string') return data.nextPageToken
+      if (
+        data.files &&
+        typeof data.files === 'object' &&
+        typeof data.files.nextPageToken === 'string'
+      )
+        return data.files.nextPageToken
+      return ''
+    }
+    // --- fim dos helpers inline ---
+
+    const userId = e.auth && e.auth.id ? e.auth.id : ''
     if (!userId) return e.unauthorizedError('auth required')
 
     try {
@@ -72,7 +89,8 @@ routerAdd(
       if (search.length > 200) search = search.slice(0, 200)
 
       // Busca em TODO o Drive (sem folder/pai específico). Com termo: PDFs cujo
-      // nome contém o termo; sem termo: arquivos modificados recentemente.
+      // nome contém o termo; sem termo: PDFs modificados recentemente (a escolha
+      // no chat é sempre de PDF — os outros tipos não têm texto lido).
       const baseArgs = {
         pageSize: 25,
         supportsAllDrives: true,
@@ -85,10 +103,11 @@ routerAdd(
         baseArgs.q =
           "mimeType = '" + PDF_MIME + "' and name contains '" + search.replace(/'/g, "\\'") + "'"
       } else {
+        baseArgs.q = "mimeType = '" + PDF_MIME + "'"
         baseArgs.orderBy = 'modifiedTime desc'
       }
 
-      let collected = []
+      const collected = []
       let pageToken = ''
       let pages = 0
 
@@ -124,27 +143,16 @@ routerAdd(
         }
 
         for (let i = 0; i < files.length && collected.length < MAX_FILES; i++) {
-          if (!files[i] || typeof files[i] !== 'object') continue
           const mapped = toDriveFile(files[i])
           if (mapped) collected.push(mapped)
         }
 
-        const raw = r.data
-        pageToken =
-          raw && typeof raw === 'object'
-            ? typeof raw.nextPageToken === 'string'
-              ? raw.nextPageToken
-              : raw.files &&
-                  typeof raw.files === 'object' &&
-                  typeof raw.files.nextPageToken === 'string'
-                ? raw.files.nextPageToken
-                : ''
-            : ''
+        pageToken = nextPageTokenOf(r.data)
         if (!pageToken) break
         pages += 1
       }
 
-      return e.json(200, { files: collected, filtered: search ? 'pdf' : 'all' })
+      return e.json(200, { files: collected, filtered: search ? 'pdf-search' : 'pdf' })
     } catch (err) {
       console.log('[consultor_drive] erro ao listar arquivos do Drive:', err)
       return e.json(502, {
@@ -159,7 +167,21 @@ routerAdd(
   'POST',
   '/backend/v1/consultor/drive/read',
   (e) => {
-    const userId = e.auth?.id
+    // --- constantes e helpers (inline por causa do scoping do JSVM) ---
+    const MAX_PDF_CHARS = 60000 // mesmo limite dos anexos diretos
+    // Slug exato da ação de download do toolkit googledrive.
+    const TOOL_DOWNLOAD = 'GOOGLEDRIVE_DOWNLOAD_FILE'
+
+    const connectorErrorStatus = (r) => {
+      const err = r && r.error
+      if (err && typeof err === 'object') {
+        if (typeof err.status === 'number' || typeof err.status === 'string') return err.status
+      }
+      return typeof r?.status !== 'undefined' ? r.status : null
+    }
+    // --- fim dos helpers inline ---
+
+    const userId = e.auth && e.auth.id ? e.auth.id : ''
     if (!userId) return e.unauthorizedError('auth required')
 
     try {
@@ -191,9 +213,10 @@ routerAdd(
         })
       }
 
-      // GOOGLEDRIVE_DOWNLOAD_FILE retorna os bytes originais (PDF) em
-      // downloaded_file_content (base64). A forma pode variar: aceitamos o campo
-      // no topo ou em data.*; sem ele, ERRO explícito com as chaves recebidas.
+      // GOOGLEDRIVE_DOWNLOAD_FILE retorna o conteúdo em downloaded_file_content
+      // (para PDF nativo: bytes originais em base64). A forma pode variar:
+      // aceitamos o campo no topo ou em data.*; sem ele, ERRO explícito com as
+      // chaves recebidas — nunca um "ok" vazio.
       const data = r.data
       let container = null
       if (data && typeof data === 'object') {
@@ -217,7 +240,8 @@ routerAdd(
         })
       }
 
-      // Reconstrói o PDF e converte com o MESMO pipeline dos anexos diretos.
+      // Reconstrói o PDF e converte com o MESMO pipeline dos anexos diretos
+      // ($documents.toMarkdown — ver hooks/convert_pdf.js e consultant_agent.js).
       let markdown = ''
       let truncated = false
       try {

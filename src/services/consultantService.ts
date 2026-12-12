@@ -129,6 +129,71 @@ export async function uploadConsultantAttachment(
   return (await res.json()) as ConsultantAttachment
 }
 
+export interface ConsultantDriveFile {
+  id: string
+  name: string
+  mimeType: string
+  modifiedTime: string
+  size: string
+  webViewLink: string
+}
+
+export interface ConsultantDriveReadResult {
+  file_id: string
+  file_name: string
+  markdown: string
+  truncated: boolean
+}
+
+/** Lista PDFs do Google Drive do usuário logado (busca em todo o Drive). */
+export async function listConsultantDriveFiles(search?: string): Promise<ConsultantDriveFile[]> {
+  const baseUrl = getBaseUrl()
+  const term = (search || '').trim()
+  const url = `${baseUrl}/backend/v1/consultor/drive/files${
+    term ? `?search=${encodeURIComponent(term)}` : ''
+  }`
+  const res = await fetch(url, {
+    headers: {
+      Authorization: pb.authStore.token || '',
+    },
+  })
+  if (!res.ok) {
+    const errorBody = await res.json().catch(() => ({}))
+    throw new Error(
+      errorBody.error ||
+        (res.status === 403
+          ? 'Google Drive não conectado. Conecte sua conta para anexar arquivos do Drive.'
+          : `Erro ao listar arquivos do Drive (${res.status})`),
+    )
+  }
+  const data = await res.json()
+  return Array.isArray(data.files) ? (data.files as ConsultantDriveFile[]) : []
+}
+
+/**
+ * Lê um PDF do Google Drive do usuário logado: baixa o arquivo e extrai o texto
+ * com o MESMO pipeline dos anexos diretos ($documents.toMarkdown no backend).
+ */
+export async function readConsultantDriveFile(
+  fileId: string,
+  fileName?: string,
+): Promise<ConsultantDriveReadResult> {
+  const baseUrl = getBaseUrl()
+  const res = await fetch(`${baseUrl}/backend/v1/consultor/drive/read`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: pb.authStore.token || '',
+    },
+    body: JSON.stringify({ file_id: fileId, file_name: fileName || '' }),
+  })
+  if (!res.ok) {
+    const errorBody = await res.json().catch(() => ({}))
+    throw new Error(errorBody.error || `Erro ao ler arquivo do Drive (${res.status})`)
+  }
+  return (await res.json()) as ConsultantDriveReadResult
+}
+
 export async function sendConsultantMessage({
   message,
   conversationId,

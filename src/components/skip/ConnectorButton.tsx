@@ -15,10 +15,13 @@ export function ConnectorButton({
   toolkit,
   name,
   className,
+  compact = false,
 }: {
   toolkit: string
   name: string
   className?: string
+  /** Versão compacta para caber dentro de composers/headers. */
+  compact?: boolean
 }) {
   const [status, setStatus] = useState<ConnectorStatus | null>(null)
   const [busy, setBusy] = useState(false)
@@ -88,7 +91,9 @@ export function ConnectorButton({
       ? 'Desconectando…'
       : 'Conectando…'
     : status === 'connected'
-      ? `${name} conectado · Desconectar`
+      ? compact
+        ? `${name} conectado`
+        : `${name} conectado · Desconectar`
       : status === 'expired'
         ? `Reconectar ${name}`
         : `Conectar ${name}`
@@ -100,7 +105,11 @@ export function ConnectorButton({
         onClick={onClick}
         disabled={busy || status === null}
         aria-busy={busy}
-        className="inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-50"
+        className={
+          compact
+            ? 'inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 hover:border-slate-300 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600'
+            : 'inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600'
+        }
       >
         {label}
       </button>
@@ -110,13 +119,16 @@ export function ConnectorButton({
           target="_blank"
           rel="noopener noreferrer"
           onClick={() => setBlockedUrl(null)}
-          className="ml-2 text-sm underline"
+          className={compact ? 'ml-1 text-xs underline' : 'ml-2 text-sm underline'}
         >
           Abrir página de conexão
         </a>
       )}
       {error && (
-        <p role="alert" className="mt-1 text-sm text-red-600">
+        <p
+          role="alert"
+          className={compact ? 'mt-1 text-xs text-red-600' : 'mt-1 text-sm text-red-600'}
+        >
           {error}
         </p>
       )}

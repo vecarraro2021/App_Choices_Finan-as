@@ -10,6 +10,7 @@ import {
   Menu,
   X,
   Paperclip,
+  FolderOpen,
   User as UserIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -22,6 +23,8 @@ import {
   type ConsultantAttachment,
 } from '@/services/consultantService'
 import { AttachmentChip } from '@/components/AttachmentChip'
+import { DriveAttachDialog, type DriveAttachment } from '@/components/DriveAttachDialog'
+import { ConnectorButton } from '@/components/skip/ConnectorButton'
 import type { DisplayMessage } from '@/lib/skipAi'
 
 interface SuggestionChip {
@@ -67,6 +70,8 @@ export default function ConsultantView() {
 
   const [pendingAttachment, setPendingAttachment] = useState<File | null>(null)
   const [isUploadingAttachment, setIsUploadingAttachment] = useState(false)
+  const [driveDialogOpen, setDriveDialogOpen] = useState(false)
+  const [pendingDriveAttachment, setPendingDriveAttachment] = useState<DriveAttachment | null>(null)
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -99,6 +104,8 @@ export default function ConsultantView() {
     setPendingAttachment(null)
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
+
+  const handleRemoveDriveAttachment = () => setPendingDriveAttachment(null)
 
   // Carregar lista de conversas recentes
   const fetchConversations = async (autoSelectLatest = false) => {
@@ -196,7 +203,7 @@ export default function ConsultantView() {
   const handleSendMessage = async (textToSend?: string) => {
     const rawText = textToSend !== undefined ? textToSend : inputMessage
     const text = rawText.trim()
-    if ((!text && !pendingAttachment) || isStreaming) return
+    if ((!text && !pendingAttachment && !pendingDriveAttachment) || isStreaming) return
 
     if (text.length > 600) {
       setErrorMsg('A mensagem deve ter no máximo 600 caracteres.')
@@ -206,7 +213,9 @@ export default function ConsultantView() {
     setErrorMsg(null)
     setInputMessage('')
     const attachmentToSend = pendingAttachment
+    const driveAttachmentToSend = pendingDriveAttachment
     setPendingAttachment(null)
+    setPendingDriveAttachment(null)
 
     // Upload do anexo (se houver) ANTES de enviar a mensagem para o agente
     let uploadedAttachment: ConsultantAttachment | null = null
@@ -225,6 +234,20 @@ export default function ConsultantView() {
         return
       }
       setIsUploadingAttachment(false)
+    }
+
+    // Texto do PDF escolhido no Google Drive (já extraído pelo backend via
+    // $documents.toMarkdown): injetado no contexto no MESMO formato de bloco
+    // "[Conteúdo do arquivo anexado: ...]" que o hook consultant_agent.js usa
+    // para anexos diretos.
+    let effectiveMessage = text
+    if (driveAttachmentToSend) {
+      const header =
+        '[Conteúdo do arquivo anexado: ' +
+        driveAttachmentToSend.fileName +
+        (driveAttachmentToSend.truncated ? ' — texto truncado por tamanho' : '') +
+        ']\n'
+      effectiveMessage = (text ? text + '\n\n' : '') + header + driveAttachmentToSend.markdown
     }
 
     // Mensagem temporária do usuário
@@ -246,7 +269,19 @@ export default function ConsultantView() {
               },
             ],
           }
-        : {}),
+        : driveAttachmentToSend
+          ? {
+              attachments: [
+                {
+                  id: driveAttachmentToSend.fileId,
+                  file_name: driveAttachmentToSend.fileName,
+                  mime_type: 'application/pdf',
+                  kind: 'pdf',
+                  file: '',
+                },
+              ],
+            }
+          : {}),
     }
 
     setMessages((prev) => [...prev, userMsg])
@@ -264,7 +299,7 @@ export default function ConsultantView() {
           : text || uploadedAttachment?.file_name || 'Conversa'
 
       const result = await sendConsultantMessage({
-        message: text,
+        message: effectiveMessage,
         conversationId: activeConversationId,
         title: isNewConversation ? titleCandidate : undefined,
         attachmentIds: uploadedAttachment ? [uploadedAttachment.id] : undefined,
@@ -615,21 +650,31 @@ export default function ConsultantView() {
                 className="w-full resize-none border-0 bg-transparent p-0 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-hidden focus:ring-0 leading-relaxed pr-24"
               />
 
-              {pendingAttachment && (
+              {(pendingAttachment || pendingDriveAttachment) && (
                 <div className="flex flex-wrap gap-1.5 pb-2">
-                  <AttachmentChip
-                    fileName={pendingAttachment.name}
-                    kind={
-                      pendingAttachment.type === 'application/pdf'
-                        ? 'pdf'
-                        : pendingAttachment.type.startsWith('image/')
-                          ? 'image'
-                          : 'other'
-                    }
-                    variant="composer"
-                    loading={isUploadingAttachment}
-                    onRemove={handleRemoveAttachment}
-                  />
+                  {pendingAttachment && (
+                    <AttachmentChip
+                      fileName={pendingAttachment.name}
+                      kind={
+                        pendingAttachment.type === 'application/pdf'
+                          ? 'pdf'
+                          : pendingAttachment.type.startsWith('image/')
+                            ? 'image'
+                            : 'other'
+                      }
+                      variant="composer"
+                      loading={isUploadingAttachment}
+                      onRemove={handleRemoveAttachment}
+                    />
+                  )}
+                  {pendingDriveAttachment && (
+                    <AttachmentChip
+                      fileName={pendingDriveAttachment.fileName}
+                      kind="pdf"
+                      variant="composer"
+                      onRemove={handleRemoveDriveAttachment}
+                    />
+                  )}
                 </div>
               )}
               <div className="flex items-center justify-between pt-2 border-t border-slate-100/80 mt-1">
@@ -651,6 +696,17 @@ export default function ConsultantView() {
                   >
                     <Paperclip className="h-4 w-4" />
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setDriveDialogOpen(true)}
+                    disabled={isStreaming || isUploadingAttachment}
+                    title="Anexar PDF do Google Drive (imagens do Drive não são lidas)"
+                    aria-label="Anexar PDF do Google Drive"
+                    className="h-8 w-8 rounded-full flex items-center justify-center text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors disabled:opacity-40"
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                  </button>
+                  <ConnectorButton toolkit="googledrive" name="Google Drive" compact />
                   <span
                     className={`text-[11px] font-mono ${
                       inputMessage.length >= 580 ? 'text-amber-600 font-bold' : 'text-slate-400'
@@ -662,7 +718,10 @@ export default function ConsultantView() {
 
                 <Button
                   onClick={() => handleSendMessage()}
-                  disabled={(!inputMessage.trim() && !pendingAttachment) || isStreaming}
+                  disabled={
+                    (!inputMessage.trim() && !pendingAttachment && !pendingDriveAttachment) ||
+                    isStreaming
+                  }
                   size="icon"
                   className="h-9 w-9 rounded-full bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-transform active:scale-95 disabled:opacity-40"
                 >
@@ -678,8 +737,21 @@ export default function ConsultantView() {
             {/* Aviso no rodapé idêntico ao mock */}
             <p className="mt-2 text-center text-[11px] text-slate-400 leading-tight">
               Pode cometer erros. Por isso, limite-se ao conforto de informações relevantes.
+              {pendingDriveAttachment
+                ? ' Anexo do Google Drive: apenas o texto do PDF é lido pelo consultor — imagens do Drive não são interpretadas.'
+                : ''}
             </p>
           </div>
+
+          <DriveAttachDialog
+            open={driveDialogOpen}
+            onOpenChange={setDriveDialogOpen}
+            onAttached={(att) => {
+              setPendingDriveAttachment(att)
+              setErrorMsg(null)
+              textareaRef.current?.focus()
+            }}
+          />
         </div>
       </section>
     </div>
