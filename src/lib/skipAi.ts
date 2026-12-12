@@ -46,15 +46,6 @@ export interface DisplayMessage {
   role: 'user' | 'assistant'
   content: string
   citations?: AgentCitation[]
-  /** Anexos (PDF/imagens) associados à mensagem do usuário (consultor). */
-  attachments?: Array<{
-    id: string
-    file_name: string
-    mime_type: string
-    kind: string
-    file: string
-    created?: string
-  }>
   created: string
 }
 
